@@ -37,6 +37,58 @@ namespace NumbersGoUp.Tests
             Assert.Equal(days[^4], Assert.Single(h.Broker.HistoryRequests).From);
         }
 
+        [Theory]
+        [InlineData(5, 6)] // saved by an evening run, then sent again the next morning
+        [InlineData(6, 5)]
+        [InlineData(4, 7)]
+        public async Task DaySentAgainWithADifferentTime_IsNotStoredTwice(int storedHour, int sentHour)
+        {
+            // Schwab changes the time on a day's bar: 05:00 in the evening, 06:00 the next morning. Previously the second one
+            // counted as a new day, which distorted every average for the next 120 days.
+            using var h = new DataTestHarness();
+            var ticker = h.AddTicker("MSFT");
+            var days = h.TradingDays();
+            h.Store(ticker, days.Take(days.Count - 2).Select(d => h.Bar("MSFT", d.Date.AddHours(storedHour), 100)));
+            var serve = h.Broker.History;
+            h.Broker.History = (symbol, from) => serve(symbol, from).Select(b => h.Bar(symbol, b.BarDay.Date.AddHours(sentHour), b.ClosePrice)).ToList();
+
+            await h.Data.Run();
+
+            var bars = h.Bars("MSFT");
+            Assert.Equal(days.Select(d => d.Date), bars.Select(b => b.BarDay.Date));
+            Assert.Equal(storedHour, bars[^3].BarDay.Hour); // the stored bar stays; only the two new days are added
+            Assert.Equal(new[] { sentHour, sentHour }, bars[^2..].Select(b => b.BarDay.Hour));
+        }
+
+        [Fact]
+        public async Task DaySentTwiceInOneAnswer_IsStoredOnce()
+        {
+            using var h = new DataTestHarness();
+            h.AddTicker("MSFT");
+            var serve = h.Broker.History;
+            h.Broker.History = (symbol, from) => serve(symbol, from).SelectMany(b => new[] { h.Bar(symbol, b.BarDay.Date.AddHours(5), b.ClosePrice), b }).ToList();
+
+            await h.Data.Run();
+
+            Assert.Equal(h.TradingDays().Select(d => d.Date), h.Bars("MSFT").Select(b => b.BarDay.Date));
+        }
+
+        [Fact]
+        public async Task SplitOnTheDayAfterADaySentAgain_IsStillDetected()
+        {
+            using var h = new DataTestHarness();
+            var ticker = h.AddTicker("SPLIT");
+            var days = h.TradingDays();
+            h.Store(ticker, days.Take(days.Count - 1).Select(d => h.Bar("SPLIT", d.Date.AddHours(5), 300)));
+            h.Prices["SPLIT"] = _ => 100;
+
+            await h.Data.Run();
+
+            Assert.True(h.Logged(LogLevel.Warning, "Stock split detected for SPLIT"));
+            Assert.Equal(days.Count, h.Bars("SPLIT").Length);
+            Assert.All(h.Bars("SPLIT"), b => Assert.Equal(100, b.ClosePrice));
+        }
+
         [Fact]
         public async Task TodaysUnfinishedBar_IsNotStored()
         {
