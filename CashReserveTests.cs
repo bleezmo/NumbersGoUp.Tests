@@ -242,14 +242,16 @@ namespace NumbersGoUp.Tests
             Assert.Equal(0.10, CashReserve.TargetShare([-1.0, 1], Defaults), 10);                   // no limit by default
         }
 
-        [Fact]
-        public void GradualTarget_HistoryIsLongEnoughToForgetTheStart()
+        [Theory]
+        [InlineData(0.001, 100)]
+        [InlineData(0.0005, 200)]
+        public void GradualTarget_HistoryIsLongEnoughToForgetTheStart(double rise, int least)
         {
-            var settings = new CashReserveSettings { DailyTargetRise = 0.001 };
+            var settings = new CashReserveSettings { DailyTargetRise = rise };
             var random = new Random(1);
             var bullish = Enumerable.Range(0, 1500).Select(i => Math.Clamp(Math.Sin(i / 40.0) + random.NextDouble() - 0.5, -1, 1)).ToArray();
             var days = CashReserve.TargetHistoryDays(settings);
-            Assert.InRange(days, 100, 102);
+            Assert.InRange(days, least, least + 2);
             for (var last = days; last < bullish.Length; last++)
             {
                 Assert.Equal(CashReserve.TargetShare(bullish[..(last + 1)], settings), CashReserve.TargetShare(bullish[(last + 1 - days)..(last + 1)], settings), 10);

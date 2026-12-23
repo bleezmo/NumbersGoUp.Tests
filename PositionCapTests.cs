@@ -40,7 +40,7 @@ namespace NumbersGoUp.Tests
             Assert.Equal(0.20, cap.Max);
             Assert.True(reserve.Enabled);
             Assert.False(reserve.SellToFill);
-            Assert.Equal(0.001, reserve.DailyTargetRise);
+            Assert.Equal(0.0005, reserve.DailyTargetRise);
         }
 
         /// <summary>A stock up 200% that has grown to $6,000, with a full sell signal, and a small one.</summary>
