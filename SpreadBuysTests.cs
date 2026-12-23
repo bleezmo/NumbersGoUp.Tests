@@ -82,10 +82,5 @@ namespace NumbersGoUp.Tests
             using var h = Account(On);
             Assert.Equal(1_000, (await h.Run()).Values.Sum(r => r.Diff), 6);
         }
-
-        [Fact]
-        public void ShippedSettings_HaveItOff() => AssertOff();
-        private static void AssertOff([System.Runtime.CompilerServices.CallerFilePath] string source = "") =>
-            Assert.False(SpreadBuys.IsEnabled(new ConfigurationBuilder().AddJsonFile(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, "..", "NumbersGoUp", "appsettings.json"))).Build()));
     }
 }

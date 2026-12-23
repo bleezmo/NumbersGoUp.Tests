@@ -42,11 +42,29 @@ namespace NumbersGoUp.Tests
         [Fact]
         public void ShippedSettings_AreTheTestedCombination() => AssertShipped("NumbersGoUp");
         /// <summary>NGUI can run a collection too, and would otherwise store scores of the other kind.</summary>
-        [Fact]
-        public void NguiSettings_AreTheSame() => AssertShipped(Path.Combine("NGUInterface", "NGUInterface"));
-        private static void AssertShipped(string project, [System.Runtime.CompilerServices.CallerFilePath] string source = "")
+        [NguiFact]
+        public void NguiSettings_AreTheSame()
         {
-            var path = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, "..", project, "appsettings.json"));
+            AssertShipped(NguiProject);
+            // NGUI can trade too, so it has to buy the way live does.
+            static IEnumerable<string> Buying(string project)
+            {
+                var configuration = new ConfigurationBuilder().AddJsonFile(SettingsPath(project)).Build();
+                return new[] { "PositionCap", "CashReserve", "SpreadBuys" }.SelectMany(s => configuration.GetSection(s).AsEnumerable()).Select(p => $"{p.Key}={p.Value}").Order();
+            }
+            Assert.Equal(Buying("NumbersGoUp"), Buying(NguiProject));
+        }
+        private static readonly string NguiProject = Path.Combine("NGUInterface", "NGUInterface");
+        /// <summary>A test that needs NGUInterface next to this folder. It's optional, so without it the test is skipped.</summary>
+        private sealed class NguiFactAttribute : FactAttribute
+        {
+            public NguiFactAttribute() { if (!File.Exists(SettingsPath(NguiProject))) { Skip = "NGUInterface isn't next to NumbersGoUp.Tests"; } }
+        }
+        private static string SettingsPath(string project, [System.Runtime.CompilerServices.CallerFilePath] string source = "") =>
+            Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, "..", project, "appsettings.json"));
+        private static void AssertShipped(string project)
+        {
+            var path = SettingsPath(project);
             var shipped = TickerScoreSettings.From(new ConfigurationBuilder().AddJsonFile(path).Build());
             var defaults = new TickerScoreSettings();
             Assert.True(shipped.Enabled);

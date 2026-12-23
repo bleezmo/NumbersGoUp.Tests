@@ -35,10 +35,11 @@ namespace NumbersGoUp.Tests
             var configuration = new ConfigurationBuilder().AddJsonFile(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source)!, "..", "NumbersGoUp", "appsettings.json"))).Build();
             var cap = PositionCapSettings.From(configuration);
             var reserve = CashReserveSettings.From(configuration);
-            // Without the cap, never selling for the reserve let one stock pass 90% of the account in the simulation.
             Assert.True(cap.Enabled);
             Assert.Equal(0.20, cap.Max);
-            Assert.True(reserve.Enabled);
+            // Spread buys did better without the reserve than with it. Its other settings are kept as tested, for turning it back on.
+            Assert.True(SpreadBuys.IsEnabled(configuration));
+            Assert.False(reserve.Enabled);
             Assert.False(reserve.SellToFill);
             Assert.Equal(0.0005, reserve.DailyTargetRise);
         }
