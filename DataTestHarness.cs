@@ -40,7 +40,7 @@ namespace NumbersGoUp.Tests
         /// <summary>When set, history also includes today's unfinished bar at this price (as Schwab does during market hours).</summary>
         public double? TodayBarPrice { get; set; }
 
-        public DataTestHarness(DateTimeOffset? now = null, int lookbackYears = 1, bool forceDataCollection = false)
+        public DataTestHarness(DateTimeOffset? now = null, int lookbackYears = 1, bool forceDataCollection = false, params (string, string)[] config)
         {
             var connectionString = SqliteDatabase.GetConnectionString(TestConfig.Create(("ConnectionStrings:sqlite", $"Data Source={_dir.File("stocks.db")}")));
             SqliteDatabase.Initialize(connectionString, NullLogger.Instance, CancellationToken.None).GetAwaiter().GetResult();
@@ -58,7 +58,7 @@ namespace NumbersGoUp.Tests
             var loggerFactory = CapturingLoggerProvider.CreateFactory(out var logs);
             Logs = logs;
             var cancellation = new LocalJobCancellation(CancellationToken.None);
-            var configuration = TestConfig.Create();
+            var configuration = TestConfig.Create(config);
             Tickers = new TickerService(Db, Settings, cancellation, loggerFactory.CreateLogger<TickerService>(), Broker, new PicksProcessor(this), configuration) { Clock = Clock };
             Data = new DataService(Broker, loggerFactory.CreateLogger<DataService>(), cancellation, Settings, Tickers, null, Db) { Clock = Clock };
         }
