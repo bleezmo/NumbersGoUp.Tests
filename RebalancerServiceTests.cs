@@ -345,10 +345,67 @@ namespace NumbersGoUp.Tests
         public async Task NegativeEncouragement_ShrinksTheEquityToInvest()
         {
             using var h = new RebalancerTestHarness(("CashMinimum", "1000"));
-            h.Balance.TradableCash = 250; // encouragement -0.75 -> invest 25% of equity
-            h.AddTicker("AAA", 50);
+            h.Balance.TradableCash = 250; // encouragement -0.75 -> invest 25% of the $9,000 left after the minimum
+            h.AddTicker("AAA", 50, buy: 0, sell: 1);
+            h.Hold("AAA", 9_750);
 
-            Assert.InRange((await h.Run())["AAA"].Diff, 2_499, 2_500);
+            Assert.InRange((await h.Run())["AAA"].Diff, 2_249 - 9_750, 2_250 - 9_750);
+        }
+
+        // ---- The cash minimum is set aside: neither equity nor cash ----
+
+        private static readonly (string, string)[] CapAndReserve = [("PositionCap:Enabled", "true"), ("CashReserve:Enabled", "true"), ("CashReserve:SellToFill", "false")];
+
+        private static RebalancerTestHarness MixedHoldings(double equity, double cash, params (string, string)[] config)
+        {
+            var h = new RebalancerTestHarness(CapAndReserve.Concat(config).ToArray());
+            h.Balance.TradeableEquity = equity;
+            h.Balance.TradableCash = cash;
+            h.Predicter.MarketTrend = (0, 0);
+            h.AddTicker("CAPPED", 90);
+            h.AddTicker("SMALL", 80);
+            h.AddTicker("WEAK", 10, buy: 0, sell: 1);
+            h.AddTicker("NEW", 85);
+            h.Hold("CAPPED", 3_000);
+            h.Hold("SMALL", 200);
+            h.Hold("WEAK", 2_800);
+            return h;
+        }
+
+        [Theory]
+        [InlineData(2_000)] // plenty of cash
+        [InlineData(700)]   // just over the reserve
+        [InlineData(300)]   // under the reserve
+        [InlineData(0)]     // exactly at the minimum
+        public async Task CashMinimum_TradesLikeAnAccountWithoutThatMoney(double cash)
+        {
+            using var smaller = MixedHoldings(6_000 + cash, cash);
+            using var withMinimum = MixedHoldings(6_000 + cash + 4_000, cash + 4_000, ("CashMinimum", "4000"));
+
+            var expected = await smaller.Run();
+            var actual = await withMinimum.Run();
+
+            Assert.NotEmpty(expected);
+            Assert.Equal(expected.Values.Select(r => (r.Symbol, r.Diff, r.SellQty)).OrderBy(r => r.Symbol), actual.Values.Select(r => (r.Symbol, r.Diff, r.SellQty)).OrderBy(r => r.Symbol));
+            Assert.Equal((6_000 + cash) * 0.05, withMinimum.Rebalancer.CashReserveTarget, 6);
+            Assert.Equal(smaller.Rebalancer.CashReserveTarget, withMinimum.Rebalancer.CashReserveTarget, 6);
+        }
+
+        [Fact]
+        public async Task CashAtTheMinimum_IsNoCashForTheReserve_SoNothingIsBought()
+        {
+            // The $4,000 minimum would more than cover the 5% reserve if it counted towards it.
+            using var h = MixedHoldings(10_000, 4_000, ("CashMinimum", "4000"));
+            Assert.DoesNotContain((await h.Run()).Values, d => d.Diff > 0);
+            Assert.True(h.Logged(LogLevel.Information, "cash $0.00 besides the $4,000.00 minimum"));
+        }
+
+        [Fact]
+        public async Task CashMinimumOverTheWholeAccount_SkipsTheRebalance_InsteadOfSellingEverything()
+        {
+            using var h = MixedHoldings(10_000, 4_000, ("CashMinimum", "40000"));
+            Assert.Empty(await h.Run());
+            Assert.True(h.Logged(LogLevel.Error, "No equity available beyond the $40,000.00 cash minimum"));
         }
 
         [Fact]

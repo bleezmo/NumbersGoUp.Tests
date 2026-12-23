@@ -133,6 +133,30 @@ namespace NumbersGoUp.Tests
         }
 
         [Fact]
+        public async Task Buys_KeepTheCashReserve_OnTopOfTheMinimum()
+        {
+            using var h = new TraderTestHarness(config: ("CashMinimum", "300")); // $1,000 cash - $300 - $250 -> $450 to spend
+            h.Rebalancer.ReserveTarget = 250;
+            h.Decide(h.AddTicker("AAPL", close: 100), 1_000);
+
+            await h.Trader.Run();
+
+            Assert.Equal(4, Assert.Single(h.Broker.Placed).Qty);
+        }
+
+        [Fact]
+        public async Task DailyBuyLimit_IsAShareOfTheEquityLeftAfterTheMinimum()
+        {
+            using var h = new TraderTestHarness(config: ("CashMinimum", "20000"));
+            h.Broker.Account.Balance.TradableCash = 50_000; // 2% of 100,000 - 20,000 = 1,600
+            h.Decide(h.AddTicker("AAPL", close: 100), 10_000);
+
+            await h.Trader.Run();
+
+            Assert.Equal(16, Assert.Single(h.Broker.Placed).Qty);
+        }
+
+        [Fact]
         public async Task NoBuys_WhenCashIsAtOrBelowTheMinimum()
         {
             using var h = new TraderTestHarness(config: ("CashMinimum", "1000"));
