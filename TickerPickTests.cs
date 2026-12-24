@@ -1,5 +1,7 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using NumbersGoUp.Local;
+using NumbersGoUp.Models;
 using NumbersGoUp.Utils;
 using NumbersGoUpBase.Services;
 using System.Globalization;
@@ -188,6 +190,68 @@ namespace NumbersGoUp.Tests
             var picks = await new StoreTickerPickProcessor(store, new LocalJobCancellation(CancellationToken.None), NullLogger<StoreTickerPickProcessor>.Instance).GetTickers();
 
             Assert.Equal(new[] { ("MSFT", 100.0), ("ADM", 0.5) }, picks.Select(t => (t.Symbol, t.Score)));
+        }
+
+        // ---- Sectors ----
+
+        private static async Task AddStocks(TempDir dir, params (string Symbol, string Sector)[] stocks)
+        {
+            await using var context = Context(dir);
+            context.Tickers.AddRange(stocks.Select(s => new Ticker { Symbol = s.Symbol, Sector = s.Sector, PerformanceVector = 42 }));
+            context.TickerBank.AddRange(stocks.Select(s => new BankTicker { Symbol = s.Symbol, Sector = s.Sector, PerformanceVector = 42 }));
+            await context.SaveChangesAsync();
+        }
+        private static SqliteStocksContext Context(TempDir dir)
+        {
+            var options = new DbContextOptionsBuilder<SqliteStocksContext>();
+            SqliteDatabase.Configure(options, $"Data Source={dir.File("stocks.db")}");
+            return new SqliteStocksContext(options.Options);
+        }
+        private static async Task AssertStocks(TempDir dir, params (string, string, double)[] expected)
+        {
+            await using var context = Context(dir);
+            Assert.Equal(expected, context.Tickers.OrderBy(t => t.Symbol).AsEnumerable().Select(t => (t.Symbol, t.Sector, t.PerformanceVector)));
+            Assert.Equal(expected, context.TickerBank.OrderBy(t => t.Symbol).AsEnumerable().Select(t => (t.Symbol, t.Sector, t.PerformanceVector)));
+        }
+
+        [Fact]
+        public async Task Store_SaveSectors_FillsAndReplacesKnownSectors_AndLeavesTheRestAlone()
+        {
+            using var dir = new TempDir();
+            var store = await NewStore(dir);
+            await store.Save(new[] { new TickerPickEntry("AAA", 100), new TickerPickEntry("EPD", 5) });
+            await AddStocks(dir, ("AAA", null), ("BBB", "Electronic technology"), ("CCC", "Energy"), ("EPD", "Old name"));
+            var saved = await store.LastUpdatedUtc();
+
+            var changed = await store.SaveSectors(new Dictionary<string, string> { ["AAA"] = "Industrials", ["BBB"] = "Information Technology", ["CCC"] = "Energy", ["EPD"] = "", ["ZZZ"] = "Materials" });
+
+            Assert.Equal(2, changed);
+            Assert.Equal(new[] { new TickerPickEntry("AAA", 100, "Industrials"), new TickerPickEntry("EPD", 5) }, await store.Load());
+            Assert.Equal(saved, await store.LastUpdatedUtc()); // the list itself wasn't refreshed
+            await AssertStocks(dir, ("AAA", "Industrials", 42), ("BBB", "Information Technology", 42), ("CCC", "Energy", 42), ("EPD", "Old name", 42));
+        }
+
+        [Fact]
+        public async Task Refresh_FillsInTheSectorOfEveryStoredStockInTheFund_EvenIfItIsNotAPick()
+        {
+            using var dir = new TempDir();
+            var (service, _, store) = await Service(dir, FUND);
+            await AddStocks(dir, ("AAA", null), ("DDD", null), ("OLD", null));
+
+            await service.Refresh(force: true);
+
+            Assert.DoesNotContain("DDD", (await store.Load()).Select(p => p.Symbol));
+            await AssertStocks(dir, ("AAA", "Tech", 42), ("DDD", "Energy", 42), ("OLD", null, 42));
+        }
+
+        [Fact]
+        public void Sectors_SkipsHoldingsThatArentStocksOrHaveNoSector()
+        {
+            var cash = new FundHolding("XTSLA", "CASH", "Cash and/or Derivatives", "Money Market", "United States", "-", 5);
+
+            var sectors = TickerPickSelection.Sectors(new[] { H("AAA", "Energy", 5), H("AAA", "Materials", 9), H("BBB", "", 7), H("-", "Energy", 7), H("CCC", "-", 7), cash });
+
+            Assert.Equal(new Dictionary<string, string> { ["AAA"] = "Materials" }, sectors);
         }
 
         // ---- The service ----

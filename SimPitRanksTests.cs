@@ -45,7 +45,7 @@ namespace NumbersGoUp.Tests
 
         private sealed class Picks : ITickerPickProcessor
         {
-            public Task<IEnumerable<TickerPick>> GetTickers() => Task.FromResult(Stocks.Select(s => new TickerPick { Symbol = s.Symbol, Score = 50 }));
+            public Task<IEnumerable<TickerPick>> GetTickers() => Task.FromResult(Stocks.Select(s => new TickerPick { Symbol = s.Symbol, Score = 50, Sector = s.Symbol == "BBB" ? "" : "Sector " + s.Symbol }));
         }
 
         /// <summary>Made up so that return on equity orders the stocks differently from everything else; DDD's is negative, as its debt/equity is.</summary>
@@ -78,6 +78,26 @@ namespace NumbersGoUp.Tests
         }
         private static Dictionary<string, HistoryBar[]> AllBars() =>
             Stocks.Select((s, i) => (s.Symbol, Bars: Bars(s.Symbol, s.Years, s.Trend, s.Wave, i))).ToDictionary(x => x.Symbol, x => x.Bars);
+
+        /// <summary>The daily load copies each pick's sector to the bank; a pick without one keeps what's stored.</summary>
+        [Fact]
+        public async Task LiveBankLoad_TakesTheSectorFromThePicks()
+        {
+            using var h = new DataTestHarness(lookbackYears: 6);
+            var bars = AllBars();
+            foreach (var s in Stocks) { h.Store(h.AddTicker(s.Symbol), bars[s.Symbol]); }
+            using (var context = h.Db.CreateDbContext())
+            {
+                context.TickerBank.Single(t => t.Symbol == "AAA").Sector = "Old name";
+                context.TickerBank.Single(t => t.Symbol == "BBB").Sector = "Kept";
+                context.SaveChanges();
+            }
+
+            await LoadBank(h, Fundamentals(), ("TickerScore:Enabled", "true"));
+
+            using var after = h.Db.CreateDbContext();
+            Assert.Equal(Stocks.ToDictionary(s => s.Symbol, s => s.Symbol == "BBB" ? "Kept" : "Sector " + s.Symbol), after.TickerBank.ToDictionary(t => t.Symbol, t => t.Sector));
+        }
 
         /// <summary>The tested formula in live gives exactly the scores the simulator tested.</summary>
         [Fact]
