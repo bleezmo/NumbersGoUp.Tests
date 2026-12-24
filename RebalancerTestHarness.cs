@@ -39,7 +39,9 @@ namespace NumbersGoUp.Tests
         private readonly TempDir _dir = new();
         private readonly IStocksContextFactory _db;
         public FakePredicter Predicter { get; } = new();
-        public RebalancerService Rebalancer { get; }
+        public RebalancerService Rebalancer { get; private set; }
+        public SqliteOffListHoldingStore OffListHoldings { get; }
+        private readonly Func<IOffListHoldingStore?, RebalancerService> _create;
         public CapturingLoggerProvider Logs { get; }
         public List<Position> Positions { get; } = new();
         public Balance Balance { get; } = new() { TradeableEquity = 10_000, TradableCash = 5_000 };
@@ -58,7 +60,19 @@ namespace NumbersGoUp.Tests
             Logs = logs;
             var cancellation = new LocalJobCancellation(CancellationToken.None);
             var tickers = new TickerService(_db, new LocalRuntimeSettings(6), cancellation, loggerFactory.CreateLogger<TickerService>(), null, null, configuration);
-            Rebalancer = new RebalancerService(loggerFactory.CreateLogger<PredicterService>(), tickers, configuration, Predicter);
+            OffListHoldings = new SqliteOffListHoldingStore(connectionString);
+            _create = store => new RebalancerService(loggerFactory.CreateLogger<PredicterService>(), tickers, configuration, Predicter, store!);
+            Rebalancer = _create(OffListHoldings);
+        }
+
+        /// <summary>A new rebalancer, as each run has, optionally keeping the off-list day counts elsewhere.</summary>
+        public void Restart(IOffListHoldingStore? store) => Rebalancer = _create(store);
+
+        public void SetScore(string symbol, double performance)
+        {
+            using var context = _db.CreateDbContext();
+            context.Tickers.Single(t => t.Symbol == symbol).PerformanceVector = performance;
+            context.SaveChanges();
         }
 
         public void AddTicker(string symbol, double performance, double? buy = 0.6, double sell = 0.4, double smaSma = 0)
