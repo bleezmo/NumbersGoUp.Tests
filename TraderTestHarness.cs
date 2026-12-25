@@ -31,7 +31,10 @@ namespace NumbersGoUp.Tests
         public Dictionary<string, BrokerOrder> OrdersById { get; } = new();
         public Dictionary<string, Quote> Quotes { get; } = new();
         public HashSet<string> QuoteFailures { get; } = new();
-        public bool RejectOrders { get; set; }
+        /// <summary>Orders that fail, by symbol. The real broker throws for these; it never returns null.</summary>
+        public Dictionary<string, Exception> OrderErrors { get; } = new();
+        public Action OnPlaced { get; set; }
+        public static Exception Refused => new HttpRequestException("refused", null, System.Net.HttpStatusCode.BadRequest);
         public Exception PositionsError { get; set; }
         public List<(OrderSide Side, string Symbol, double Qty, double? Limit)> Placed { get; } = new();
         public List<string> OrderLookups { get; } = new();
@@ -58,7 +61,9 @@ namespace NumbersGoUp.Tests
         private Task<BrokerOrder> Place(OrderSide side, string symbol, double qty, double? limit)
         {
             Placed.Add((side, symbol, qty, limit));
-            return Task.FromResult(RejectOrders ? null : new BrokerOrder { BrokerOrderId = (_nextId++).ToString(), OrderSide = side, Symbol = symbol });
+            OnPlaced?.Invoke();
+            return OrderErrors.TryGetValue(symbol, out var error) ? Task.FromException<BrokerOrder>(error)
+                : Task.FromResult(new BrokerOrder { BrokerOrderId = (_nextId++).ToString(), OrderSide = side, Symbol = symbol });
         }
         /// <summary>Price history by symbol and start date; unset means history isn't available.</summary>
         public Func<string, DateTime, IEnumerable<HistoryBar>> History { get; set; }
@@ -74,6 +79,15 @@ namespace NumbersGoUp.Tests
         public Func<string, DateTime, DateTime, int, NumbersGoUpBase.JsonModels.OptionChain> OptionChains { get; set; }
         public Exception OptionChainError { get; set; }
         public List<(string Symbol, DateTime From, DateTime To, int StrikeCount)> OptionChainRequests { get; } = new();
+        public Func<string, int, IEnumerable<MinuteBar>> MinuteBars { get; set; }
+        public List<(string Symbol, int Minutes, DateTimeOffset From, DateTimeOffset To)> MinuteBarRequests { get; } = new();
+        public Task<IEnumerable<MinuteBar>> GetMinuteBars(string symbol, int minutes, DateTimeOffset from, DateTimeOffset to)
+        {
+            MinuteBarRequests.Add((symbol, minutes, from, to));
+            try { return Task.FromResult(MinuteBars?.Invoke(symbol, minutes) ?? Enumerable.Empty<MinuteBar>()); }
+            catch (Exception e) { return Task.FromException<IEnumerable<MinuteBar>>(e); }
+        }
+
         public Task<NumbersGoUpBase.JsonModels.OptionChain> GetOptionChain(string symbol, DateTime from, DateTime to, int strikeCount)
         {
             OptionChainRequests.Add((symbol, from, to, strikeCount));
@@ -113,13 +127,14 @@ namespace NumbersGoUp.Tests
         public TestClock Clock { get; }
         public CapturingLoggerProvider Logs { get; }
         public TraderService Trader { get; }
+        public LocalJobCancellation Cancellation { get; } = new(CancellationToken.None);
 
         /// <summary>Thursday 2026-12-17 06:15 Pacific (9:15 Eastern), market opening at 06:30.</summary>
         public static readonly DateTimeOffset DefaultNow = new(2026, 12, 17, 6, 15, 0, TimeSpan.FromHours(-8));
 
         public TraderTestHarness(DateTimeOffset? now = null, params (string Key, string Value)[] config)
         {
-            var connectionString = SqliteDatabase.GetConnectionString(TestConfig.Create(("ConnectionStrings:sqlite", $"Data Source={_dir.File("stocks.db")}")));
+            var connectionString = SqliteDatabase.GetConnectionString(TestConfig.Create(("ConnectionStrings:sqlite", $"Data Source={_dir.File("stocks.db")};Pooling=False")));
             SqliteDatabase.Initialize(connectionString, NullLogger.Instance, CancellationToken.None).GetAwaiter().GetResult();
             var services = new ServiceCollection();
             services.AddDbContextFactory<SqliteStocksContext>(o => SqliteDatabase.Configure(o, connectionString));
@@ -136,9 +151,8 @@ namespace NumbersGoUp.Tests
 
             var loggerFactory = CapturingLoggerProvider.CreateFactory(out var logs);
             Logs = logs;
-            var cancellation = new LocalJobCancellation(CancellationToken.None);
-            var dataService = new DataService(Broker, loggerFactory.CreateLogger<DataService>(), cancellation, new LocalRuntimeSettings(6), null, null, Db);
-            Trader = new TraderService(configuration, cancellation, new TestHostEnvironment(), loggerFactory.CreateLogger<TraderService>(), Broker, Rebalancer, dataService, Db)
+            var dataService = new DataService(Broker, loggerFactory.CreateLogger<DataService>(), Cancellation, new LocalRuntimeSettings(6), null, null, Db);
+            Trader = new TraderService(configuration, Cancellation, new TestHostEnvironment(), loggerFactory.CreateLogger<TraderService>(), Broker, Rebalancer, dataService, Db)
             {
                 Clock = Clock
             };

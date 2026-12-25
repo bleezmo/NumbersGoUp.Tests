@@ -83,6 +83,34 @@ namespace NumbersGoUp.Tests
             Assert.DoesNotContain(api.Requests, r => r.Method == HttpMethod.Get && r.Uri.AbsolutePath.StartsWith("/trader/v1/accounts/HASH/orders/"));
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task AnAcceptedOrderThatCannotBeReadBack_IsStillReturned(bool buy)
+        {
+            var api = new FakeSchwabApi { NextOrderId = 555 };
+            api.FailingPaths.Add("/trader/v1/accounts/HASH/orders/555");
+            var (service, _, logs) = api.CreateService();
+
+            var order = buy ? await service.Buy("MSFT", 1, 10) : await service.Sell("MSFT", 1, 10);
+
+            Assert.Equal(("555", buy ? OrderSide.Buy : OrderSide.Sell, "MSFT"), (order.BrokerOrderId, order.OrderSide, order.Symbol));
+            Assert.Contains(logs.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("was accepted but could not be read back. Using order id 555"));
+        }
+
+        [Theory]
+        [InlineData("/trader/v1/accounts/HASH/orders/555", "555")]
+        [InlineData(null, null)]
+        public async Task AnAcceptedOrder_IsReturned_WhateverItsLocation(string location, string id)
+        {
+            var api = new FakeSchwabApi { NextOrderId = 555, OrderLocation = _ => location };
+            var (service, _, _) = api.CreateService();
+
+            var order = await service.Buy("MSFT", 1, 10);
+
+            Assert.Equal((id, "MSFT"), (order.BrokerOrderId, order.Symbol));
+        }
+
         [Fact]
         public async Task GetOpenOrders_ReturnsOnlyWorkingOrdersFromTheLastDay()
         {

@@ -11,7 +11,7 @@ namespace NumbersGoUp.Tests
     public class SqliteDatabaseTests
     {
         private static string ConnectionString(TempDir dir) =>
-            SqliteDatabase.GetConnectionString(TestConfig.Create(("ConnectionStrings:sqlite", $"Data Source={dir.File("stocks.db")}")));
+            SqliteDatabase.GetConnectionString(TestConfig.Create(("ConnectionStrings:sqlite", $"Data Source={dir.File("stocks.db")};Pooling=False")));
 
         private static async Task<IStocksContextFactory> CreateDatabase(TempDir dir)
         {

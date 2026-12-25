@@ -54,6 +54,22 @@ namespace NumbersGoUp.Tests
         }
 
         [Fact]
+        public async Task AnOrderWithoutASchwabId_IsReported_AndTheOthersAreRecorded()
+        {
+            using var h = new TraderTestHarness();
+            var msft = h.AddTicker("MSFT", 100);
+            h.AddOrder(msft, OrderSide.Buy, PlacedYesterday, null);
+            h.AddOrder(msft, OrderSide.Buy, PlacedYesterday, "B1");
+            h.Broker.OrdersById["B1"] = Filled("B1", OrderSide.Buy, "MSFT", price: 110, qty: 4);
+
+            await h.Trader.Run();
+
+            Assert.Equal(new[] { "B1" }, h.Broker.OrderLookups);
+            Assert.Equal("B1", Assert.Single(h.Histories()).BrokerOrderId);
+            Assert.True(h.Logged(Microsoft.Extensions.Logging.LogLevel.Error, "order for MSFT has no Schwab order id"));
+        }
+
+        [Fact]
         public async Task FirstBuy_WithoutEntryPrice_RecordsNoGainOrLoss()
         {
             // Previously stored the fill price (e.g. 92.76) instead of a percentage.

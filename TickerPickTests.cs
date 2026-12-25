@@ -148,7 +148,7 @@ namespace NumbersGoUp.Tests
 
         private static async Task<SqliteTickerPickStore> NewStore(TempDir dir)
         {
-            var connectionString = $"Data Source={dir.File("stocks.db")}";
+            var connectionString = $"Data Source={dir.File("stocks.db")};Pooling=False";
             await SqliteDatabase.Initialize(connectionString, NullLogger.Instance, CancellationToken.None);
             return new SqliteTickerPickStore(connectionString);
         }
@@ -204,7 +204,7 @@ namespace NumbersGoUp.Tests
         private static SqliteStocksContext Context(TempDir dir)
         {
             var options = new DbContextOptionsBuilder<SqliteStocksContext>();
-            SqliteDatabase.Configure(options, $"Data Source={dir.File("stocks.db")}");
+            SqliteDatabase.Configure(options, $"Data Source={dir.File("stocks.db")};Pooling=False");
             return new SqliteStocksContext(options.Options);
         }
         private static async Task AssertStocks(TempDir dir, params (string, string, double)[] expected)
@@ -305,7 +305,7 @@ namespace NumbersGoUp.Tests
             await store.Save(OLD);
             void SavedDaysAgo(int days)
             {
-                using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dir.File("stocks.db")}");
+                using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dir.File("stocks.db")};Pooling=False");
                 connection.Open();
                 using var command = connection.CreateCommand();
                 command.CommandText = "UPDATE TickerPicks SET UpdatedUtc = $at";

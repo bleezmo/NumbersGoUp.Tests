@@ -34,7 +34,7 @@ namespace NumbersGoUp.Tests
         {
             var config = TestConfig.Create(new[]
             {
-                ("ConnectionStrings:sqlite", $"Data Source={dir.File("stocks.db")}"),
+                ("ConnectionStrings:sqlite", $"Data Source={dir.File("stocks.db")};Pooling=False"),
                 ("SchwabRefreshTokenFile", dir.File("refresh_token")),
                 ("NUMBERS_GO_UP_EXTERNAL", "ExternalFiles"),
             }.Concat(extraConfig).ToArray());

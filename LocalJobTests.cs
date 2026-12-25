@@ -12,7 +12,7 @@ namespace NumbersGoUp.Tests
     {
         private static async Task<(LocalJob job, CapturingLoggerProvider logs)> CreateJob(TempDir dir, LocalRunnerOptions options, params (string, string)[] extraConfig)
         {
-            var connectionString = SqliteDatabase.GetConnectionString(TestConfig.Create(("ConnectionStrings:sqlite", $"Data Source={dir.File("stocks.db")}")));
+            var connectionString = SqliteDatabase.GetConnectionString(TestConfig.Create(("ConnectionStrings:sqlite", $"Data Source={dir.File("stocks.db")};Pooling=False")));
             await SqliteDatabase.Initialize(connectionString, NullLogger.Instance, CancellationToken.None);
             // Point the token at an empty folder so a real token on this machine is never used.
             var config = TestConfig.Create(new[] { ("SchwabRefreshTokenFile", dir.File("refresh_token")), ("NUMBERS_GO_UP_EXTERNAL", "ExternalFiles") }.Concat(extraConfig).ToArray());

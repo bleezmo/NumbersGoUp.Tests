@@ -31,6 +31,8 @@ namespace NumbersGoUp.Tests
         public double LiquidationValue { get; set; } = 10_000;
         public Dictionary<string, JsonObject> Quotes { get; } = new();
         public Dictionary<string, JsonObject> History { get; } = new();
+        /// <summary>Minute bars by symbol, for either length.</summary>
+        public Dictionary<string, JsonObject> MinuteHistory { get; } = new();
         public JsonArray Fundamentals { get; set; } = new();
         /// <summary>Option chain responses by symbol; missing symbols get Schwab's FAILED status.</summary>
         public Dictionary<string, JsonObject> Chains { get; } = new();
@@ -39,6 +41,10 @@ namespace NumbersGoUp.Tests
         /// <summary>Status returned for order placement; 201 Created with a Location header by default.</summary>
         public HttpStatusCode PlaceOrderStatus { get; set; } = HttpStatusCode.Created;
         public long NextOrderId { get; set; } = 1001;
+        /// <summary>The Location header of an accepted order, by id; null for none.</summary>
+        public Func<long, string> OrderLocation { get; set; } = id => $"https://api.schwabapi.com/trader/v1/accounts/{AccountHash}/orders/{id}";
+        /// <summary>When the market opens on a day; 9:30 Eastern by default.</summary>
+        public Func<DateTime, string> OpensAt { get; set; } = date => $"{date:yyyy-MM-dd}T09:30:00-05:00";
         /// <summary>Paths (without query) that should fail with 500.</summary>
         public HashSet<string> FailingPaths { get; } = new();
 
@@ -49,6 +55,29 @@ namespace NumbersGoUp.Tests
 
         public static JsonObject Quote(double? lastPrice, long? tradeTime = 1_765_000_000_000, long lastSize = 100) =>
             new() { ["quote"] = new JsonObject { ["lastPrice"] = lastPrice, ["lastSize"] = lastSize, ["tradeTime"] = tradeTime } };
+
+        /// <summary>A daily price history response: one bar a day (06:00 UTC) at the given prices.</summary>
+        public static JsonObject DailyHistory(IEnumerable<(DateTime Day, double Price)> prices) => new()
+        {
+            ["empty"] = false,
+            ["candles"] = new JsonArray(prices.Select(p => (JsonNode)new JsonObject
+            {
+                ["open"] = p.Price, ["high"] = p.Price, ["low"] = p.Price, ["close"] = p.Price, ["volume"] = 1000,
+                ["datetime"] = new DateTimeOffset(DateTime.SpecifyKind(p.Day.Date.AddHours(6), DateTimeKind.Utc)).ToUnixTimeMilliseconds()
+            }).ToArray())
+        };
+
+        /// <summary>A profitable company, unless changed by <paramref name="change"/>.</summary>
+        public static JsonObject Fundamental(string symbol, Action<JsonObject> change = null)
+        {
+            var fundamental = new JsonObject
+            {
+                ["symbol"] = symbol, ["epsTTM"] = 5, ["peRatio"] = 20, ["sharesOutstanding"] = 1e9, ["marketCap"] = 1e11, ["revChangeTTM"] = 10, ["epsChangePercentTTM"] = 5,
+                ["currentRatio"] = 1.5, ["totalDebtToEquity"] = 40, ["dividendYield"] = 2, ["returnOnEquity"] = 15
+            };
+            change?.Invoke(fundamental);
+            return new JsonObject { ["symbol"] = symbol, ["fundamental"] = fundamental };
+        }
 
         public static JsonObject Position(string symbol, double? averagePrice, double? quantity, double? marketValue = null) => new()
         {
@@ -85,7 +114,7 @@ namespace NumbersGoUp.Tests
                     // Eastern time, as Schwab returns it.
                     day["sessionHours"] = new JsonObject
                     {
-                        ["regularMarket"] = new JsonArray { new JsonObject { ["start"] = $"{date:yyyy-MM-dd}T09:30:00-05:00", ["end"] = $"{date:yyyy-MM-dd}T16:00:00-05:00" } }
+                        ["regularMarket"] = new JsonArray { new JsonObject { ["start"] = OpensAt(date), ["end"] = $"{date:yyyy-MM-dd}T16:00:00-05:00" } }
                     };
                 }
                 return Json(new JsonObject { ["equity"] = new JsonObject { [MarketKey] = day } });
@@ -115,7 +144,7 @@ namespace NumbersGoUp.Tests
             }
             if (path == "/marketdata/v1/pricehistory")
             {
-                return History.TryGetValue(query["symbol"], out var history) ? Json(history) : Json(new JsonObject { ["candles"] = new JsonArray(), ["empty"] = true });
+                return (query["frequencyType"] == "minute" ? MinuteHistory : History).TryGetValue(query["symbol"], out var history) ? Json(history) : Json(new JsonObject { ["candles"] = new JsonArray(), ["empty"] = true });
             }
             if (path == "/marketdata/v1/chains")
             {
@@ -134,7 +163,7 @@ namespace NumbersGoUp.Tests
                         placed["orderId"] = id;
                         placed["status"] = "WORKING";
                         OrdersById[id.ToString()] = placed;
-                        response.Headers.Location = new Uri($"https://api.schwabapi.com/trader/v1/accounts/{AccountHash}/orders/{id}");
+                        if (OrderLocation(id) is string location) { response.Headers.Location = new Uri(location, UriKind.RelativeOrAbsolute); }
                     }
                     return response;
                 }
@@ -161,7 +190,7 @@ namespace NumbersGoUp.Tests
             return (service, cancellation, logs);
         }
 
-        private sealed class StaticTokenService : ISchwabAccessTokenService
+        internal sealed class StaticTokenService : ISchwabAccessTokenService
         {
             private readonly string _token;
             public StaticTokenService(string token) => _token = token;

@@ -35,8 +35,8 @@ namespace NumbersGoUp.Tests
         public string File(string name) => System.IO.Path.Combine(Path, name);
         public void Dispose()
         {
-            // SQLite connection pools can keep files open briefly.
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            // Use Pooling=False for databases in here, so their files are closed by now. Don't clear all pools: that closes connections
+            // tests running in parallel are using.
             try { Directory.Delete(Path, recursive: true); } catch (IOException) { }
         }
     }

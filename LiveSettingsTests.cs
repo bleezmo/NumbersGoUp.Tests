@@ -47,6 +47,32 @@ namespace NumbersGoUp.Tests
         }
 
         [Fact]
+        public void TheMinuteBarSwitch_IsSaved_AndKeepsTheCashPercentage()
+        {
+            MinuteBarSettings Bars() => MinuteBarSettings.From(new ConfigurationBuilder().AddConfiguration(AppSettings()).AddLiveSettings(AppSettings()).Build());
+            Assert.False(Bars().DailyDownload); // not in these settings
+
+            LiveSettings.SaveFixedCash(AppSettings(), 0.35);
+            LiveSettings.SaveDailyMinuteBars(AppSettings(), true);
+            Assert.Equal((true, true, 0.35), (Bars().DailyDownload, Read().Enabled, Read().Share));
+
+            LiveSettings.SaveDailyMinuteBars(AppSettings(), false);
+            LiveSettings.SaveFixedCash(AppSettings(), 0.10);
+            Assert.Equal((false, true, 0.10), (Bars().DailyDownload, Read().Enabled, Read().Share));
+        }
+
+        [Fact]
+        public void Saving_LeavesAnUnreadableFileAlone()
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
+            File.WriteAllText(FilePath, "{ \"FixedCash\": ");
+
+            Assert.ThrowsAny<System.Text.Json.JsonException>(() => LiveSettings.SaveDailyMinuteBars(AppSettings(), true));
+
+            Assert.Equal("{ \"FixedCash\": ", File.ReadAllText(FilePath));
+        }
+
+        [Fact]
         public void AnUnreadableFile_StopsTheApp_RatherThanTradingWithoutIt()
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath));

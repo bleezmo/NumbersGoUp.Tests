@@ -34,7 +34,7 @@ namespace NumbersGoUp.Tests
 
             var bars = h.Bars("MSFT");
             Assert.Equal(days, bars.Select(b => b.BarDay));
-            Assert.Equal(days[^4], Assert.Single(h.Broker.HistoryRequests).From);
+            Assert.Equal(days[^4].AddDays(-60), Assert.Single(h.Broker.HistoryRequests).From); // goes back 60 days to compare prices
         }
 
         [Theory]
@@ -74,7 +74,7 @@ namespace NumbersGoUp.Tests
         }
 
         [Fact]
-        public async Task SplitOnTheDayAfterADaySentAgain_IsStillDetected()
+        public async Task ChangedPrices_AreFoundWhenDaysAreSentWithADifferentTime()
         {
             using var h = new DataTestHarness();
             var ticker = h.AddTicker("SPLIT");
@@ -84,7 +84,7 @@ namespace NumbersGoUp.Tests
 
             await h.Data.Run();
 
-            Assert.True(h.Logged(LogLevel.Warning, "Stock split detected for SPLIT"));
+            Assert.True(h.Logged(LogLevel.Warning, "Schwab changed the past prices of SPLIT"));
             Assert.Equal(days.Count, h.Bars("SPLIT").Length);
             Assert.All(h.Bars("SPLIT"), b => Assert.Equal(100, b.ClosePrice));
         }
@@ -140,7 +140,7 @@ namespace NumbersGoUp.Tests
         }
 
         [Fact]
-        public async Task PriceJumpOfMoreThanFortyPercent_IsTreatedAsASplitAndHistoryIsReloaded()
+        public async Task ChangedPastPrices_ReplaceTheWholeHistory()
         {
             using var h = new DataTestHarness();
             var ticker = h.AddTicker("SPLIT");
@@ -150,26 +150,165 @@ namespace NumbersGoUp.Tests
 
             await h.Data.Run();
 
-            Assert.True(h.Logged(LogLevel.Warning, "Stock split detected for SPLIT"));
+            Assert.True(h.Logged(LogLevel.Warning, "Schwab changed the past prices of SPLIT"));
             var bars = h.Bars("SPLIT");
             Assert.Equal(days.Count, bars.Length);
             Assert.All(bars, b => Assert.Equal(100, b.ClosePrice));
-            Assert.Equal(new[] { days[^4], h.LookbackStart }, h.Broker.HistoryRequests.Select(r => r.From));
+            Assert.Equal(new[] { days[^4].AddDays(-60), h.LookbackStart }, h.Broker.HistoryRequests.Select(r => r.From));
+        }
+
+        [Theory]
+        [InlineData(0.15, 2)] // a spin-off that Schwab restated a day after two new days were stored, as with CTVA
+        [InlineData(0.97, 20)] // a special dividend, as with COST
+        [InlineData(0.99, 1)]
+        public async Task PricesRestatedAfterTheChangeWasStored_AreReplaced(double factor, int daysSince)
+        {
+            using var h = new DataTestHarness();
+            var ticker = h.AddTicker("SPIN");
+            var days = h.TradingDays();
+            var change = days.Count - 1 - daysSince;
+            h.Store(ticker, days.Take(days.Count - 1).Select((d, i) => h.Bar("SPIN", d, i < change ? 100 : 100 * factor)));
+            h.Prices["SPIN"] = _ => 100 * factor;
+
+            await h.Data.Run();
+
+            Assert.True(h.Logged(LogLevel.Warning, "Schwab changed the past prices of SPIN"));
+            Assert.Equal(days, h.Bars("SPIN").Select(b => b.BarDay));
+            Assert.All(h.Bars("SPIN"), b => Assert.Equal(100 * factor, b.ClosePrice));
+            await using var context = h.Db.CreateDbContext();
+            Assert.Equal(days.Count - 119, context.BarMetrics.Count(m => m.Symbol == "SPIN")); // recalculated from the new prices
+            Assert.All(context.BarMetrics.Where(m => m.Symbol == "SPIN"), m => Assert.Equal(0, m.ProfitLossPerc, 6));
         }
 
         [Fact]
-        public async Task PriceMoveUnderFortyPercent_IsNotASplit()
+        public async Task TinyDifferences_AreNotAChange()
         {
             using var h = new DataTestHarness();
             var ticker = h.AddTicker("MSFT");
             var days = h.TradingDays();
-            h.Store(ticker, days.Take(days.Count - 3).Select(d => h.Bar("MSFT", d, 100)));
-            h.Prices["MSFT"] = _ => 139;
+            h.Store(ticker, days.Take(days.Count - 1).Select(d => h.Bar("MSFT", d, 100.4)));
 
             await h.Data.Run();
 
-            Assert.False(h.Logged(LogLevel.Warning, "Stock split detected"));
-            Assert.Equal(new[] { 100.0, 139.0 }, h.Bars("MSFT").Select(b => b.ClosePrice).Distinct());
+            Assert.Equal(new[] { 100.4, 100.0 }, h.Bars("MSFT").Select(b => b.ClosePrice).Distinct());
+            Assert.Single(h.Broker.HistoryRequests);
+        }
+
+        [Theory]
+        [InlineData(true)]  // the full history can't be fetched
+        [InlineData(false)] // or comes back mostly missing
+        public async Task ChangedPrices_WithoutAFullHistory_KeepTheStoredOne(bool fails)
+        {
+            using var h = new DataTestHarness();
+            var ticker = h.AddTicker("SPLIT");
+            var days = h.TradingDays();
+            h.Store(ticker, days.Take(days.Count - 1).Select(d => h.Bar("SPLIT", d, 300)));
+            h.Prices["SPLIT"] = _ => 100;
+            var serve = h.Broker.History;
+            h.Broker.History = (symbol, from) => from > h.LookbackStart ? serve(symbol, from) : fails ? throw new HttpRequestException("down") : serve(symbol, days[^20]);
+
+            await h.Data.Run();
+
+            Assert.Equal(days.Count - 1, h.Bars("SPLIT").Count(b => b.ClosePrice == 300));
+            Assert.Contains(h.Logs.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("SPLIT"));
+        }
+
+        [Fact]
+        public async Task ChangeOlderThanTheDailyCheck_IsFoundWhenCheckingAllHistory()
+        {
+            using var h = new DataTestHarness();
+            var spin = h.AddTicker("SPIN");
+            var same = h.AddTicker("MSFT");
+            var days = h.TradingDays();
+            h.Store(spin, days.Select((d, i) => h.Bar("SPIN", d, i < 100 ? 200 : 100)));
+            h.Store(same, days.Select(d => h.Bar("MSFT", d, 100)));
+
+            await h.Data.Run();
+            Assert.Empty(h.Broker.HistoryRequests); // up to date
+
+            h.Data.CheckAllHistory = symbol => symbol == "MSFT";
+            await h.Data.Run();
+            Assert.Equal("MSFT", Assert.Single(h.Broker.HistoryRequests).Symbol);
+            Assert.Contains(h.Bars("SPIN"), b => b.ClosePrice == 200);
+
+            h.Data.CheckAllHistory = _ => true;
+            await h.Data.Run();
+
+            Assert.All(h.Bars("SPIN"), b => Assert.Equal(100, b.ClosePrice));
+            Assert.Equal(days, h.Bars("SPIN").Select(b => b.BarDay));
+            Assert.Equal(days, h.Bars("MSFT").Select(b => b.BarDay));
+            Assert.Single(h.Logs.Entries, e => e.Message.Contains("Schwab changed the past prices"));
+        }
+
+        [Fact]
+        public async Task ChangeOlderThanSixtyDays_IsLeftToTheFullCheck()
+        {
+            // The daily collection only compares the last 60 days, so RUN_TYPE=checkprices is needed for older ones.
+            using var h = new DataTestHarness();
+            var ticker = h.AddTicker("OLD");
+            var days = h.TradingDays();
+            var cutoff = days[^2].AddDays(-61);
+            h.Store(ticker, days.Take(days.Count - 1).Select(d => h.Bar("OLD", d, d < cutoff ? 200 : 100)));
+
+            await h.Data.Run();
+
+            Assert.False(h.Logged(LogLevel.Warning, "Schwab changed the past prices"));
+            Assert.Equal(days, h.Bars("OLD").Select(b => b.BarDay));
+            Assert.Contains(h.Bars("OLD"), b => b.ClosePrice == 200);
+        }
+
+        [Fact]
+        public async Task SeveralChangesAtDifferentTimes_AreAllReplaced_WithoutTouchingOtherStocks()
+        {
+            // E.g. PCAR: a split and yearly special dividends, each changing everything before it.
+            using var h = new DataTestHarness();
+            var ticker = h.AddTicker("MANY");
+            var other = h.AddTicker("MSFT");
+            var days = h.TradingDays();
+            h.Store(ticker, days.Take(days.Count - 1).Select((d, i) => h.Bar("MANY", d, i < 80 ? 155 : i < days.Count - 5 ? 102 : 100)));
+            h.Store(other, days.Take(days.Count - 1).Select(d => h.Bar("MSFT", d, 100)));
+            var otherIds = h.Bars("MSFT").Select(b => b.Id).ToArray();
+
+            await h.Data.Run();
+
+            Assert.Equal(days, h.Bars("MANY").Select(b => b.BarDay));
+            Assert.All(h.Bars("MANY"), b => Assert.Equal(100, b.ClosePrice));
+            Assert.Equal(otherIds, h.Bars("MSFT").Take(otherIds.Length).Select(b => b.Id));
+            Assert.Single(h.Logs.Entries, e => e.Message.Contains("Schwab changed the past prices"));
+        }
+
+        [Fact]
+        public async Task AfterAReplacement_TheNextRunChangesNothing()
+        {
+            using var h = new DataTestHarness();
+            var ticker = h.AddTicker("SPLIT");
+            var days = h.TradingDays();
+            h.Store(ticker, days.Take(days.Count - 1).Select(d => h.Bar("SPLIT", d, 300)));
+            h.Data.CheckAllHistory = _ => true;
+            await h.Data.Run();
+            var ids = h.Bars("SPLIT").Select(b => b.Id).ToArray();
+
+            await h.Data.Run();
+
+            Assert.Equal(ids, h.Bars("SPLIT").Select(b => b.Id));
+            Assert.Single(h.Logs.Entries, e => e.Message.Contains("Schwab changed the past prices"));
+        }
+
+        [Fact]
+        public async Task LargeMove_IsReported_AndKeptUntilSchwabRestatesThePast()
+        {
+            // The day of a split, before Schwab applies it to the older prices. Or a real fall.
+            using var h = new DataTestHarness();
+            var ticker = h.AddTicker("SPLIT");
+            var days = h.TradingDays();
+            h.Store(ticker, days.Take(days.Count - 1).Select(d => h.Bar("SPLIT", d, 300)));
+            h.Prices["SPLIT"] = i => i < days.Count - 1 ? 300 : 100;
+
+            await h.Data.Run();
+
+            Assert.True(h.Logged(LogLevel.Warning, $"SPLIT moved -67% on {days[^1]:yyyy-MM-dd}"));
+            Assert.Equal(new[] { 300.0, 100.0 }, h.Bars("SPLIT").Select(b => b.ClosePrice).Distinct());
+            Assert.Single(h.Broker.HistoryRequests);
         }
 
         // ---- Gaps: history stops before a gap of more than 10 days, and the ticker leaves trading ----
@@ -232,7 +371,7 @@ namespace NumbersGoUp.Tests
         }
 
         [Fact]
-        public async Task PriceJumpAfterAHalt_IsAGapNotASplit()
+        public async Task PriceJumpAfterAHalt_IsAGapNotAChange()
         {
             using var h = new DataTestHarness();
             var ticker = h.AddTicker("HALT", performance: 70);
@@ -243,7 +382,7 @@ namespace NumbersGoUp.Tests
 
             await h.Data.Run();
 
-            Assert.False(h.Logged(LogLevel.Warning, "Stock split detected"));
+            Assert.False(h.Logged(LogLevel.Warning, "Schwab changed the past prices"));
             Assert.Equal(201, h.Bars("HALT").Length); // nothing deleted or reloaded
             Assert.Single(h.Broker.HistoryRequests);
         }

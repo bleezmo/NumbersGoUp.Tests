@@ -135,7 +135,7 @@ namespace NumbersGoUp.Tests
         public async Task Sell_RejectedByBroker_IsLoggedAndNotRecorded()
         {
             using var h = new TraderTestHarness();
-            h.Broker.RejectOrders = true;
+            h.Broker.OrderErrors["MSFT"] = FakeBroker.Refused;
             var msft = h.AddTicker("MSFT", 100);
             h.Decide(msft, -500, TraderTestHarness.HeldPosition("MSFT", 10, 100));
 
@@ -144,6 +144,35 @@ namespace NumbersGoUp.Tests
             Assert.Single(h.Broker.Placed);
             Assert.Empty(h.Orders());
             Assert.True(h.Logged(LogLevel.Error, "Failed to execute sell order for MSFT"));
+        }
+
+        [Fact]
+        public async Task ARefusedSell_DoesNotStopTheOtherSellsOrTheBuys()
+        {
+            using var h = new TraderTestHarness();
+            h.Broker.OrderErrors["FIRST"] = FakeBroker.Refused;
+            h.Decide(h.AddTicker("FIRST", 100), -500, TraderTestHarness.HeldPosition("FIRST", 10, 100));
+            h.Decide(h.AddTicker("SECOND", 100), -500, TraderTestHarness.HeldPosition("SECOND", 10, 100));
+            h.Decide(h.AddTicker("THIRD", 50), 200);
+
+            await h.Trader.Run();
+
+            Assert.Equal(new[] { (OrderSide.Sell, "FIRST"), (OrderSide.Sell, "SECOND"), (OrderSide.Buy, "THIRD") }, h.Broker.Placed.Select(p => (p.Side, p.Symbol)));
+            Assert.Equal(new[] { "SECOND", "THIRD" }, h.Orders().Select(o => o.Symbol));
+        }
+
+        [Fact]
+        public async Task StoppingTheRun_DuringAnOrder_PlacesNoMore_ButRecordsThatOne()
+        {
+            using var h = new TraderTestHarness();
+            h.Broker.OnPlaced = () => h.Cancellation.Cancel();
+            h.Decide(h.AddTicker("FIRST", 100), -500, TraderTestHarness.HeldPosition("FIRST", 10, 100));
+            h.Decide(h.AddTicker("SECOND", 100), -500, TraderTestHarness.HeldPosition("SECOND", 10, 100));
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => h.Trader.Run());
+
+            Assert.Equal("FIRST", Assert.Single(h.Broker.Placed).Symbol);
+            Assert.Equal("FIRST", Assert.Single(h.Orders()).Symbol);
         }
 
         [Fact]

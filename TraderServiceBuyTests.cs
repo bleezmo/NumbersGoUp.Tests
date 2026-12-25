@@ -229,7 +229,8 @@ namespace NumbersGoUp.Tests
         public async Task Buy_RejectedByBroker_DoesNotUseUpTheBudget()
         {
             using var h = new TraderTestHarness();
-            h.Broker.RejectOrders = true;
+            h.Broker.OrderErrors["FIRST"] = FakeBroker.Refused;
+            h.Broker.OrderErrors["SECOND"] = FakeBroker.Refused;
             var first = h.AddTicker("FIRST", close: 10, performance: 90);
             var second = h.AddTicker("SECOND", close: 10, performance: 10);
             h.Decide(first, 1_000);
@@ -240,6 +241,45 @@ namespace NumbersGoUp.Tests
             Assert.Equal(new[] { ("FIRST", 100.0), ("SECOND", 100.0) }, h.Broker.Placed.Select(p => (p.Symbol, p.Qty)));
             Assert.Empty(h.Orders());
             Assert.True(h.Logged(LogLevel.Error, "Failed to execute buy order for FIRST"));
+        }
+
+        [Fact]
+        public async Task ARefusedBuy_DoesNotStopTheOthers()
+        {
+            using var h = new TraderTestHarness();
+            h.Broker.OrderErrors["FIRST"] = FakeBroker.Refused;
+            h.Decide(h.AddTicker("FIRST", close: 10, performance: 90), 300);
+            h.Decide(h.AddTicker("SECOND", close: 10, performance: 10), 300);
+
+            await h.Trader.Run();
+
+            Assert.Equal(new[] { "FIRST", "SECOND" }, h.Broker.Placed.Select(p => p.Symbol));
+            Assert.Equal("SECOND", Assert.Single(h.Orders()).Symbol);
+            Assert.True(h.Logged(LogLevel.Error, "Schwab refused the buy order for FIRST"));
+        }
+
+        public static TheoryData<Exception> UnclearFailures => new()
+        {
+            new TaskCanceledException("timed out"),
+            new HttpRequestException("connection lost"),
+            new HttpRequestException("server error", null, System.Net.HttpStatusCode.BadGateway)
+        };
+
+        [Theory]
+        [MemberData(nameof(UnclearFailures), DisableDiscoveryEnumeration = true)]
+        public async Task ABuyWithoutAClearAnswer_CountsAsSpent(Exception error)
+        {
+            // It may have been placed: spending the same money again could overdraw the account.
+            using var h = new TraderTestHarness(); // $1,000 to spend
+            h.Broker.OrderErrors["FIRST"] = error;
+            h.Decide(h.AddTicker("FIRST", close: 10, performance: 90), 700);
+            h.Decide(h.AddTicker("SECOND", close: 10, performance: 10), 700);
+
+            await h.Trader.Run();
+
+            Assert.Equal(new[] { ("FIRST", 70.0), ("SECOND", 30.0) }, h.Broker.Placed.Select(p => (p.Symbol, p.Qty)));
+            Assert.Equal("SECOND", Assert.Single(h.Orders()).Symbol);
+            Assert.True(h.Logged(LogLevel.Error, "No clear answer to the buy order for FIRST. It may have been placed"));
         }
 
         [Fact]
