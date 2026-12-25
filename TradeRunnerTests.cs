@@ -1,5 +1,8 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using NumbersGoUpBase.Services;
+using NumbersGoUpBase.Utils;
 
 namespace NumbersGoUp.Tests
 {
@@ -9,11 +12,13 @@ namespace NumbersGoUp.Tests
     {
         private readonly string _runType = Program.RunType;
         private readonly bool _runOnce = Program.RunOnce;
+        private readonly string _runMode = Program.RunMode;
 
         public void Dispose()
         {
             Program.RunType = _runType;
             Program.RunOnce = _runOnce;
+            Program.RunMode = _runMode;
         }
 
         private sealed class FakeLifetime : IHostApplicationLifetime
@@ -36,6 +41,24 @@ namespace NumbersGoUp.Tests
             var lifetime = new FakeLifetime();
             var loggerFactory = CapturingLoggerProvider.CreateFactory(out var logs);
             return (new TradeRunner(config, new TestHostEnvironment(), loggerFactory, lifetime), lifetime, logs);
+        }
+
+        /// <summary>The settings the real app starts with: live takes the cash percentage saved from NGUInterface, a simulation doesn't.</summary>
+        [Theory]
+        [InlineData(Program.LOCAL_MODE, true, 0.35)]
+        [InlineData(Program.TEST_MODE, false, 0.20)]
+        public void OnlyLive_ReadsTheCashSavedFromNGUI(string mode, bool enabled, double share)
+        {
+            using var dir = new TempDir();
+            var file = $"--{LiveSettings.FILE_KEY}={dir.File("live_settings.json")}";
+            LiveSettings.SaveFixedCash(TestConfig.Create((LiveSettings.FILE_KEY, dir.File("live_settings.json"))), 0.35);
+            Program.RunMode = mode;
+
+            using var host = Program.CreateHostBuilder(new[] { file, "--FixedCash:Enabled=false", "--FixedCash:Share=0.20" }).Build();
+            var configuration = (IConfiguration)host.Services.GetService(typeof(IConfiguration));
+
+            var settings = FixedCashSettings.From(configuration);
+            Assert.Equal((enabled, share), (settings.Enabled, settings.Share));
         }
 
         [Fact]

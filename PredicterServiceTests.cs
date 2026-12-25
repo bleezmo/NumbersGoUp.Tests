@@ -420,5 +420,46 @@ namespace NumbersGoUp.Tests
             AddMarket(new DateTime(2026, 12, 16), days: 100);
             Assert.Null(await _predicter.GetMarketBullishHistory(50));
         }
+
+        private static HistoryBar IndexBar(DateTime day, double close) =>
+            new() { Symbol = PredicterService.RECORD_INDEX, BarDay = day, BarDayMilliseconds = new DateTimeOffset(day, TimeSpan.Zero).ToUnixTimeMilliseconds(), ClosePrice = close };
+
+        [Fact]
+        public async Task MarketRecordHistory_MarksTheIndexsAllTimeHighs()
+        {
+            _predicter.Clock = new TestClock(new DateTimeOffset(2026, 12, 17, 14, 0, 0, TimeSpan.Zero), TimeZoneInfo.Utc);
+            AddMarket(new DateTime(2026, 12, 16), days: 300);
+            // An old high of 200, first beaten two days before the last one. Bars at 06:00 against 05:00 for the tickers, and today's unfinished one.
+            _broker.History = (symbol, from) => symbol != "$SPX" ? throw new InvalidOperationException(symbol) :
+                Enumerable.Range(0, 400).Select(i => (Day: new DateTime(2026, 12, 17, 6, 0, 0, DateTimeKind.Utc).AddDays(i - 399), I: i))
+                    .Select(x => IndexBar(x.Day, x.I == 0 ? 200 : x.I == 396 ? 201 : x.I == 399 ? 300 : 150)).ToArray();
+
+            var history = await _predicter.GetMarketRecordHistory(50);
+
+            Assert.Equal(await _predicter.GetMarketBullishHistory(50), history.Select(d => d.Bullish));
+            Assert.Equal(47, Assert.Single(Enumerable.Range(0, 50), i => history[i].RecordHigh)); // December 14 of the days to the 16th
+            Assert.Equal(new DateTime(1990, 1, 1), _broker.HistoryRequests[0].From);
+        }
+
+        [Theory]
+        [InlineData("fails")]
+        [InlineData("empty")]
+        [InlineData("starts too late")]
+        [InlineData("ends too early")]
+        public async Task MarketRecordHistory_IsUnavailable_WithoutTheIndexsPrices(string problem)
+        {
+            _predicter.Clock = new TestClock(new DateTimeOffset(2026, 12, 17, 14, 0, 0, TimeSpan.Zero), TimeZoneInfo.Utc);
+            AddMarket(new DateTime(2026, 12, 16), days: 300);
+            var last = new DateTime(2026, 12, problem == "ends too early" ? 15 : 16, 6, 0, 0, DateTimeKind.Utc);
+            _broker.History = (_, _) => problem switch
+            {
+                "fails" => throw new HttpRequestException("history failed"),
+                "empty" => Array.Empty<HistoryBar>(),
+                _ => Enumerable.Range(0, problem == "starts too late" ? 40 : 400).Select(i => IndexBar(last.AddDays(-i), 100)).Reverse().ToArray()
+            };
+
+            Assert.Null(await _predicter.GetMarketRecordHistory(50));
+            Assert.Contains(_logs.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("price history of $SPX"));
+        }
     }
 }

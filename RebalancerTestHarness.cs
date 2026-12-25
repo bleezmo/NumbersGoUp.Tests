@@ -22,6 +22,10 @@ namespace NumbersGoUp.Tests
         public double[]? BullishHistory { get; set; }
         public int? HistoryDaysAsked { get; private set; }
         public override Task<double[]> GetMarketBullishHistory(int marketDays) { HistoryDaysAsked = marketDays; return Task.FromResult(BullishHistory!); }
+        /// <summary>The same with the S&amp;P 500's record closes, for a reserve that waits for one; null = unavailable.</summary>
+        public (double Bullish, bool RecordHigh)[]? RecordHistory { get; set; }
+        public int? RecordDaysAsked { get; private set; }
+        public override Task<(double Bullish, bool RecordHigh)[]> GetMarketRecordHistory(int marketDays) { RecordDaysAsked = marketDays; return Task.FromResult(RecordHistory!); }
 
         public override Task<Prediction> Predict(Ticker ticker)
         {

@@ -314,6 +314,128 @@ namespace NumbersGoUp.Tests
             Assert.DoesNotContain(decisions.Values, d => d.IsReserveTrim);
         }
 
+        // ---- Waiting for a record high ----
+
+        private static readonly (string, string) Wait = ("CashReserve:WaitForRecordHigh", "true");
+        private static readonly CashReserveSettings Waiting = new() { Enabled = true, WaitForRecordHigh = true };
+
+        [Fact]
+        public void MarketTrend_CountsADayOnce_WhenTickersBarsHaveDifferentTimes()
+        {
+            // Schwab gives half the tickers' bars 05:00 UTC and the other half's 06:00.
+            long At(int ticker, int day) => (long)day * 86_400_000 + (5 + ticker % 2) * 3_600_000;
+            var trend = MarketTrend.Compute(Enumerable.Range(0, 50).Select(t => Enumerable.Range(0, 200).Select(d => (At(t, d), 100 * Math.Pow(1.002, d)))));
+
+            Assert.Equal(199, trend.Days.Length);
+            Assert.Equal(At(1, 199), trend.Days[^1]);
+            Assert.Equal(199 - (MarketTrend.SLOW_DAYS - 1), trend.Streak[^1]);
+        }
+
+        [Fact]
+        public void RecordHighs_AreClosesAboveEveryEarlierOne_MatchedByDate()
+        {
+            static long Day(int d, int hour) => (long)d * 86_400_000 + hour * 3_600_000;
+            var closes = new[] { 100.0, 120, 110, 120, 121, 119, 130 }.Select((c, d) => (Day(d, 6), c)).Reverse(); // any order
+
+            var records = MarketTrend.RecordHighs(Enumerable.Range(2, 6).Select(d => Day(d, 5)).ToArray(), closes);
+
+            // Days 2 to 7: equalling the 120 isn't a record, and day 7 has no close.
+            Assert.Equal(new[] { false, false, true, false, true, false }, records);
+        }
+
+        [Fact]
+        public void WaitForRecordHigh_IsOffByDefault()
+        {
+            Assert.False(CashReserveSettings.From(TestConfig.Create(On)).WaitForRecordHigh);
+            Assert.True(CashReserveSettings.From(TestConfig.Create(On, Wait)).WaitForRecordHigh);
+        }
+
+        public static TheoryData<string, (double, bool)[], double, bool> RecordCases => new()
+        {
+            { "no bearish day yet", new[] { (0.5, false), (1.0, false) }, 0.10, false },
+            { "bearish: spent as it deepens", new[] { (1.0, false), (-0.5, false) }, 0.025, true },
+            { "bearish: not rebuilt as it eases", new[] { (1.0, false), (-0.8, false), (-0.2, false) }, 0.01, true },
+            { "bullish again without a record", new[] { (1.0, false), (-0.5, false), (1.0, false) }, 0, true },
+            { "a record while still bearish", new[] { (-0.5, true), (1.0, false) }, 0, true },
+            { "a record on a neutral day", new[] { (-0.5, false), (0.0, true), (1.0, false) }, 0, true },
+            { "bullish with a record", new[] { (-0.5, false), (1.0, false), (1.0, true) }, 0.10, false },
+            { "days after the record", new[] { (-0.5, false), (1.0, true), (0.5, false) }, 0.075, false },
+            { "bearish again after the record", new[] { (-0.5, false), (1.0, true), (-0.5, false), (1.0, false) }, 0, true },
+        };
+
+        [Theory]
+        [MemberData(nameof(RecordCases))]
+        public void RecordTarget_StaysEmptyUntilTheFirstBullishRecord(string name, (double, bool)[] days, double expected, bool waiting)
+        {
+            var target = CashReserve.TargetShare(days, Waiting);
+
+            Assert.True(Math.Abs(expected - target.Share) < 1e-10, $"{name}: {target.Share}");
+            Assert.Equal(waiting, target.Waiting);
+        }
+
+        [Fact]
+        public void RecordTarget_RisesGraduallyFromTheRecord()
+        {
+            var settings = new CashReserveSettings { WaitForRecordHigh = true, DailyTargetRise = 0.01 };
+            (double, bool)[] Days(int after) => new[] { (1.0, false), (-1.0, false), (1.0, false), (1.0, true) }.Concat(Enumerable.Repeat((1.0, false), after)).ToArray();
+
+            Assert.Equal(0.01, CashReserve.TargetShare(Days(0), settings).Share, 10);
+            Assert.Equal(0.04, CashReserve.TargetShare(Days(3), settings).Share, 10);
+            Assert.Equal(0.10, CashReserve.TargetShare(Days(20), settings).Share, 10);
+        }
+
+        [Fact]
+        public async Task Rebalance_BuysWithAllCash_WhileWaitingForARecord()
+        {
+            using var h = Holding(bullish: 1, streak: 100, On, Wait, ("CashReserve:Max", "0.2"));
+            h.Predicter.RecordHistory = new[] { (1.0, true), (-0.5, false), (1.0, false) };
+
+            var decisions = await h.Run();
+
+            Assert.Equal(0, h.Rebalancer.CashReserveTarget);
+            Assert.True(decisions["NEW"].Diff > 0);
+            Assert.DoesNotContain(decisions.Values, d => d.IsReserveTrim);
+            Assert.Equal(CashReserve.RecordHistoryDays(CashReserveSettings.From(TestConfig.Create())), h.Predicter.RecordDaysAsked);
+            Assert.True(h.Logged(LogLevel.Information, "waiting for a record S&P 500 close"));
+        }
+
+        [Fact]
+        public async Task Rebalance_KeepsTheReserve_OnceThereIsARecord()
+        {
+            using var h = Holding(bullish: 1, streak: 100, On, Wait, ("CashReserve:Max", "0.2"), ("CashReserve:SellToFill", "false"));
+            h.Predicter.RecordHistory = new[] { (-0.5, false), (1.0, true) };
+
+            var decisions = await h.Run();
+
+            Assert.Equal(2_000, h.Rebalancer.CashReserveTarget, 6);
+            Assert.DoesNotContain(decisions.Values, d => d.Diff > 0 || d.IsReserveTrim);
+        }
+
+        [Fact]
+        public async Task Rebalance_KeepsTheUsualTarget_ButNeverTrims_WhenRecordsAreUnavailable()
+        {
+            using var h = Holding(bullish: 1, streak: 100, On, Wait, ("CashReserve:Max", "0.2"), ("CashReserve:DailyRate", "0.05"));
+
+            var decisions = await h.Run();
+
+            Assert.Equal(2_000, h.Rebalancer.CashReserveTarget, 6);
+            Assert.DoesNotContain(decisions.Values, d => d.Diff > 0 || d.IsReserveTrim);
+            Assert.True(h.Logged(LogLevel.Error, "record closes are unavailable"));
+        }
+
+        [Fact]
+        public async Task Rebalance_DoesNotAskForRecords_UnlessItWaitsForThem()
+        {
+            using var h = Holding(bullish: 1, streak: 100, On);
+            await h.Run();
+            Assert.Null(h.Predicter.RecordDaysAsked);
+
+            using var off = Holding(bullish: 1, streak: 100, Wait);
+            await off.Run();
+            Assert.Null(off.Predicter.RecordDaysAsked);
+            Assert.Equal(0, off.Rebalancer.CashReserveTarget);
+        }
+
         // ---- Trader ----
 
         [Fact]
